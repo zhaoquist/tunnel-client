@@ -1,0 +1,89 @@
+name: Sync upstream and update Nix package
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: nix-release-update
+  cancel-in-progress: false
+jobs:
+  prepare:
+    if: github.repository == 'jonoberg/tunnel-client' && github.ref == 'refs/heads/nix'
+    runs-on: ubuntu-latest
+    outputs:
+      release: ${{ steps.release.outputs.release }}
+    steps:
+      - id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          release=$(gh api repos/openai/tunnel-client/releases/latest | jq -ce '
+            . as $r | select(.draft == false and .prerelease == false)
+            | {tag: .tag_name, hashes: ([
+              "darwin-amd64","darwin-arm64","linux-amd64","linux-arm64"
+              ] | map(. as $p | {key: $p, value: ($r.assets[] | select(.name == ("tunnel-client-"+$r.tag_name+"-"+$p+".zip")) | .digest | sub("^sha256:";""))}) | from_entries)}
+            | select(.tag | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))
+            | select((.hashes | length) == 4 and all(.hashes[]; test("^[0-9a-f]{64}$")))')
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+  validate:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: cachix/install-nix-action@v31
+      - env:
+          RELEASE: ${{ needs.prepare.outputs.release }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$RELEASE" | jq . > nix/release.json
+          nix build .#tunnel-client --no-write-lock-file
+          ./result/bin/tunnel-client --version
+  publish:
+    needs: [prepare, validate]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: nix
+          fetch-depth: 0
+      - env:
+          RELEASE: ${{ needs.prepare.outputs.release }}
+          VALIDATED_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$VALIDATED_SHA"
+          printf '%s\n' "$RELEASE" | jq . > nix/release.json
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          if ! git diff --quiet -- nix/release.json; then
+            git add nix/release.json
+            git commit -m "Update tunnel-client release"
+            git push origin HEAD:refs/heads/nix
+          fi
+  mirror:
+    if: github.repository == 'jonoberg/tunnel-client' && github.ref == 'refs/heads/nix'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: master
+          fetch-depth: 0
+      - run: |
+          set -euo pipefail
+          git fetch https://github.com/openai/tunnel-client.git master
+          git merge --ff-only FETCH_HEAD
+          git push origin HEAD:refs/heads/master
