@@ -24,6 +24,10 @@ in stdenvNoCC.mkDerivation {
     binary="$(find extracted -type f -name tunnel-client -print)"
     test -f "$binary"
     install -Dm755 "$binary" "$out/bin/tunnel-client"
+    install -Dm755 extracted/cloudflared "$out/bin/cloudflared"
+    install -Dm644 extracted/cloudflared-manifest.json "$out/bin/cloudflared-manifest.json"
+    mkdir -p "$out/share/doc/tunnel-client"
+    cp extracted/LICENSE extracted/NOTICE extracted/*-licenses.txt extracted/*.spdx.json "$out/share/doc/tunnel-client/"
     runHook postInstall
   '';
   doInstallCheck = true;
